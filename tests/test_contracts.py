@@ -743,7 +743,10 @@ def test_notebooklm_py_lower_bound_excludes_versions_we_cannot_import():
         assert Version("0.8.4") not in requirement.specifier
         # 0.8.5 仍可執行,但契約測試已驗 0.8.6 的 later=False,消費端也必須用同版。
         assert Version("0.8.5") not in requirement.specifier
-        assert Version("0.8.6") in requirement.specifier
+        # 0.8.6 要 __Secure-1PSIDTS 才收;0.8.7 在 secondary binding 完整時不要求(#2534),
+        # 我們的必要 cookie backstop 跟著改了,排除舊版讓實測版 = 實裝版。
+        assert Version("0.8.6") not in requirement.specifier
+        assert Version("0.8.7") in requirement.specifier
 
 
 def test_rotation_lock_and_file_lock_semantics_that_app_lifespan_depends_on(tmp_path):

@@ -180,14 +180,15 @@ def assert_usable_storage_state(storage_state: Any) -> dict[str, str]:
     """驗一份已解析的 storage_state,回傳 cookie 對照表;不合用就 `ValueError`。
 
     兩個 caller 各自包裝自己的錯誤語意(CLI 的 `SystemExit` / startup 的
-    `RuntimeError`),但**接受條件只有這裡這一份**。這裡只驗必要 cookie 存在且
-    非空;上游 routability 問的是能不能 refresh,不是能不能用,所以不可 routable
+    `RuntimeError`),但**接受條件只有這裡這一份**。必要 cookie 缺不缺由上游判,
+    這裡補驗收下的值非空;上游 routability 問的是能不能 refresh,不是能不能用,所以不可 routable
     的憑證不在這裡拒收,由 `app._lifespan` 的 rotation flock 擋住 inline heal。
     """
     try:
         cookies = extract_cookies_from_storage(storage_state)
     except ValueError as exc:
         raise ValueError(f"必要 cookie 缺少或值是空的:上游驗證失敗:{exc}") from exc
-    if blank := sorted(name for name in MINIMUM_REQUIRED_COOKIES if not cookies.get(name)):
+    # 缺哪些算缺由上游判(0.8.7 起 binding 完整時 PSIDTS 可缺,#2534);這裡只擋「收下了但值是空的」。
+    if blank := sorted(n for n in MINIMUM_REQUIRED_COOKIES if n in cookies and not cookies[n]):
         raise ValueError(f"必要 cookie 缺少或值是空的:{blank}")
     return cookies

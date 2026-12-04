@@ -619,7 +619,21 @@ def test_precheck_agrees_with_the_sdk_strict_loader(tmp_path):
     fires a heal,不檢查過期;它的生產路徑差異由
     `test_precheck_rejects_expired_psidts_that_would_trigger_heal` 獨立守住。
     """
-    cases = {"good": (_cred("1"), True), "blank-psidts": (_blank_psidts_cred(), False)}
+    # 0.8.7 起 SID + 完整 secondary binding(這裡是 OSID)不需要 PSIDTS(上游 #2534);
+    # 瀏覽器登入不一定在 .google.com 留 PSIDTS,我們若仍拒收就是 SDK 能用、server 起不來。
+    binding_only = json.dumps(
+        {
+            "cookies": [
+                {"name": n, "value": "b", "domain": ".google.com", "path": "/"}
+                for n in ("SID", "OSID")
+            ]
+        }
+    )
+    cases = {
+        "good": (_cred("1"), True),
+        "blank-psidts": (_blank_psidts_cred(), False),
+        "binding-without-psidts": (binding_only, True),
+    }
     for tag, (cred, accepted) in cases.items():
         assert _strict_loader_accepts(cred, tmp_path / f"{tag}-strict.json") is accepted, (
             f"{tag}:SDK strict loader 的判定變了 —— 預驗證的等價前提要重新推導"
