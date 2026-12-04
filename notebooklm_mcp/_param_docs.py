@@ -98,7 +98,7 @@ BY_TOOL: dict[tuple[str, str], str] = {
     ("podcast_episode_resume", "output_dir"): "音檔下載目錄",
     ("podcast_episode_resume", "wait_timeout"): _DURABLE_WAIT,
     ("podcast_episode_resume", "manifest_path"): _DURABLE,
-    ("podcast_attempt_adopt", "attempt_id"): "帶 artifact_id 時必填;舊 flat 集不傳",
+    ("podcast_attempt_adopt", "attempt_id"): "必填(停點回傳的那個);只有舊 flat 集可省略",
     ("podcast_attempt_adopt", "artifact_id"): "與 feedback_source_id 恰好擇一",
     ("podcast_attempt_adopt", "feedback_source_id"): "與 artifact_id 恰好擇一",
     ("podcast_attempt_retract", "attempt_id"): "被拒收的 attempt",

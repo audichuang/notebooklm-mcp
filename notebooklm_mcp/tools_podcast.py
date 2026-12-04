@@ -1867,8 +1867,8 @@ async def podcast_attempt_adopt(
     """把呼叫端**明確指名、且重新讀遠端驗證過**的 identity 原子綁回既有產製記錄:不
     generate、不 upload、不 rename,也**不以唯一同名項目推定 identity**。
 
-    ``artifact_id`` 與 ``feedback_source_id`` **恰好擇一**;帶 ``artifact_id`` 時
-    ``attempt_id`` 必填。
+    ``artifact_id`` 與 ``feedback_source_id`` **恰好擇一**;``attempt_id`` 兩條路都必填
+    (傳停點回傳的那個),只有沒有 attempts 的舊 flat 集可省略。
 
     候選 id 取自停點回傳:``candidate_artifact_ids``(artifact 對帳歧義)或
     ``candidate_source_ids``(回錄 source 上傳歧義)。``continuity_unverified`` /
