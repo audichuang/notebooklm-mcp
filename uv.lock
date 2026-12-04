@@ -364,7 +364,7 @@ wheels = [
 
 [[package]]
 name = "notebooklm-mcp"
-version = "0.9.42"
+version = "0.9.43"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

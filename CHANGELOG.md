@@ -6,6 +6,31 @@
 深入的專題另有獨立文件:
 [notebooklm-py 0.8.0 升級筆記](docs/notebooklm-py-0.8-upgrade.md)、[ADR](docs/adr/)。
 
+## v0.9.43 —— notebooklm-py 0.8.7;必要 cookie 判準跟上上游放寬
+
+**依賴**:notebooklm-py 下界 0.8.6 → 0.8.7(讓測的 = 裝的),`uv lock --upgrade` 對齊傳遞依賴
+(cryptography 51、pydantic 2.14.4、uvicorn 0.55 等)。對帳用 `compare_sdk_surface` + `_web`/`_auth`/`_artifact`
+逐檔 diff:我們呼叫的簽名、enum、行為函式 hash 全部沒變。
+
+**真的會壞的那一處**:0.8.7 在 SID + 完整 secondary binding 時不再要求 `__Secure-1PSIDTS`(上游 #2534,
+瀏覽器登入不一定在 `.google.com` 留這顆),而 `_cookies.assert_usable_storage_state` 的本地 backstop 仍要求
+`MINIMUM_REQUIRED_COOKIES` 每筆存在且非空 —— SDK 能用的憑證,pool 啟動前就被我們拒收。改成缺不缺交給上游判、
+本地只擋「收下了但值是空的」。這個形狀以前進不了 pool,所以 rotation flock 也補了參數化測試:不持鎖時上游
+確實會想 RotateCookies,持鎖時零呼叫。
+
+**其餘上游變更對我們的影響**:chat 配額標記改 raise `RateLimitError`(`chat_ask` 本來就直接上拋);CreateArtifact
+空 INVALID_ARGUMENT 多掛 `commit_state=REJECTED`,兩版同一份 wire response 都是 `RPCError(unconfirmed=False)`,
+`_failover` 不讀 `commit_state`,行為不變;chat stream parser 重寫、`DEFAULT_BL` 換新,真伺服器驗過。
+
+**順手修的文件**:`podcast_attempt_adopt` 的說明寫「帶 artifact_id 時 attempt_id 必填」,實際 feedback_source_id
+路徑也必填(驗收照停點走時撞到);驗收範本把憑證目錄寫死 `/tmp`,macOS 在 `$TMPDIR`,導致孤兒目錄累積 960 多個
+沒人看見(已清)。
+
+**驗證**:13,513 離線測試;stg 真帳號 headless 驗收 37 支工具全碰、兩集生成、四種停點照指引走通、slides 真撞配額
+並 failover 成功、7 個 slot 檔 hash 全程不變、發布到測試 feed 並重讀公網。紀錄與未結案項(chat 配額與 binding-only
+憑證的 live 面 inconclusive、非 Audicast 節目沒有安全寫 `cover_path` 的入口)見
+[acceptance-v0.9.43-rc-findings.md](docs/acceptance-v0.9.43-rc-findings.md)。
+
 ## v0.9.42 —— 長呼叫不再被 host 砍掉;工具回傳與 skill 瘦身
 
 **長呼叫(心跳 + host 逾時)**:Claude Code 2.1.325 對 stdio 工具呼叫有 30 分鐘 idle 中止(既無回應也無 progress
