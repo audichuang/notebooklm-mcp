@@ -2,7 +2,18 @@
   "mcpServers": {
     "notebooklm": {
       "command": "doppler",
-      "args": ["run", "-p", "notebooklm", "-c", "stg", "--", "nblm-mcp", "--transport", "stdio"]
+      "args": [
+        "run",
+        "-p",
+        "notebooklm",
+        "-c",
+        "stg",
+        "--",
+        "nblm-mcp",
+        "--transport",
+        "stdio"
+      ],
+      "timeout": 10800000
     }
   }
 }

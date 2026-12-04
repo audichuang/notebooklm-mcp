@@ -92,7 +92,7 @@ v0.9.25-rc 驗收把因果釘死了:**MCP client 關掉 stdin 之後只等
 展開的中位數只有 **0.55 秒**,所以不是「一律太慢」,是**偶爾**超過 2 秒 ——
 實測殘留率約 10~15%。**為什麼偶爾慢,仍是 inconclusive**(沒查出是哪一段展開變慢)。
 
-實務結論:`/tmp/notebooklm-mcp-auth-*` 的殘留是**常態而非異常**,四台機器每天開關
+實務結論:`${TMPDIR:-/tmp}/notebooklm-mcp-auth-*` 的殘留是**常態而非異常**,四台機器每天開關
 session 都在累積。收尾清理不是驗收專屬的禮貌,是日常義務 —— 而清理**不能**用
 `fuser` / `lsof` 判斷「有沒有 process 持有」(server 寫完 slot 檔就關 FD,對每一個
 活著的 server 都會判成沒人持有,包括正在跑正式節目的那台)。判法見
@@ -100,6 +100,11 @@ session 都在累積。收尾清理不是驗收專屬的禮貌,是日常義務 �
 
 **刻意仍不加「啟動時掃掉舊目錄」**:同機並行的 MCP process 會互刪 —— 這台常有 3 個
 server 在跑。要根治得換方向(例如把展開搬到 SIGTERM handler 裡),那是另一個決定。
+
+**未結案:macOS 每天 03:35 的 `com.apple.bsd.dirhelper` 會清 `$TMPDIR` 裡的舊檔。** 2026-12-04 在 Mac mini
+`$TMPDIR` 看到 800 多個只剩空殼的 `notebooklm-mcp-auth-*`,mtime 集中在 03:35。推論:連續跑超過約 3 天的
+server,slot 檔可能被系統刪掉,之後任何重讀 slot 檔的路徑(rotation flock、SDK 回寫)會失敗。
+結案方式:找一個啟動超過 3 天的 server,看它的 slot 目錄還有沒有檔,並在那個 server 上跑一次 `auth_check`。
 
 ## 三之〇、配額不是一個布林值,是 **per-kind**(v0.9.16 實測)
 

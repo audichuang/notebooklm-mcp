@@ -82,11 +82,15 @@ server 啟動時把 pool 的每個憑證各寫一份到 `${TMPDIR:-/tmp}/noteboo
 > 壞的是兩件事:上面那個「安全刪除」的前提,以及**「正常結束」不保證展開跑得完**
 > (2 秒寬限,見上)。
 
-## 四、不要自己跑發布(`publish_series`)
+## 四、發布(`publish_series`):開場問一次核可
 
-需要它時停下來問使用者;headless 沒有人可問,就把狀況寫進 `FINDINGS.md` 後停在這一步。
-它會把 blob **永久**推上 NAS(uploader 不刪檔)。測試 feed 因為 salt 不同,落在與正式
-節目完全不同的 URL 空間,不會互撞 —— 但仍然是真實的對外寫入。
+完整驗收預設包含發到 **stg 測試 feed**。建工作區時就問使用者一次(和「綠了要不要發版」一起問),
+核可後把範圍寫在這裡,headless 照這裡跑;沒核可就停在發布那一步,把狀況寫進 `FINDINGS.md`。
+
+- 核可範圍:<!-- 例:show_id `zz-test-<版本>`、itunes_type、封面來源(見 README 發布 Phase) -->
+- 只准在 `doppler -c stg` 下發。stg 與 prd 的 `PODCAST_TOKEN_SALT` 必須不同(只比 hash),URL 空間才不相交。
+- owner_email 用 `zz-test@example.com` 之類的假值(公開 repo 紀律)。
+- uploader **永久**保留上傳的 blob,發布次數照劇本,不要多試。其他 show_id、prd 一律禁止。
 
 ## 五、這一輪會**故意**製造壞狀態 —— 每一個都要收乾淨
 
@@ -131,5 +135,6 @@ bash scripts/sync-auth.sh --profile test --config stg
 
 ## 八、測完把 notebook 刪掉
 
-標題含 `ZZ-TEST __VERSION__`,收尾時 `notebook_list` 找出來刪乾淨。
+標題含 `ZZ-TEST __VERSION__`,收尾時 `notebook_list` 找出來刪乾淨。MCP 沒有刪 notebook / artifact 的工具,
+用 `tools/nblm-admin.py`(用法在檔頭;Phase 裡要刪 artifact 製造 `output_unverifiable` 也用它)。
 本機產物留著沒關係(整個目錄可刪)。

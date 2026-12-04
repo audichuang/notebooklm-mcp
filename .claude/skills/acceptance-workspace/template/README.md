@@ -14,7 +14,9 @@
      跑法:cd <workspace> && doppler run -p notebooklm -c stg -- \
              claude -p "$(sed -n '/^> /,/^$/p' README.md)" --model sonnet \
              --output-format json --setting-sources project --dangerously-skip-permissions
-     🔴 不要把它貼給使用者叫他開 session —— 見 AGENTS.md §Conventions。 -->
+     🔴 不要把它貼給使用者叫他開 session —— 見 AGENTS.md §Conventions。
+     ⏱ 長呼叫靠 .mcp.json 的 per-server "timeout"(已設 3 小時),**別設 MCP_TOOL_TIMEOUT**:
+        那是每次呼叫的硬上限,1800000 = 30 分鐘,podcast_series 兩集連跑會撞成 acceptance_unknown。 -->
 
 > 這是 notebooklm-mcp **__VERSION__** 的真實環境驗收工作區。先讀 `CLAUDE.md`(鐵律)與
 > 本檔的〈風險推導〉,再照 Phase 逐階段執行。
@@ -27,7 +29,7 @@
 > - 判斷不了的標 **inconclusive**,不要猜成通過 —— 這比漏測更危險。
 > - 遇到文件或工具訊息給的指引,**照著執行它**,不是讀完判斷它看起來對不對。
 > - 遇到與文件不符的行為,先確認是不是 skill 快照過期,再判定是 bug。
-> - 不要跑 `publish_series`(它會永久推 blob 上 NAS);這一步需要它就停下,把狀況寫進 `FINDINGS.md`。
+> - `publish_series` 只准照 CLAUDE.md §四 的核可範圍跑(測試 show_id);沒核可就停在那一步,把狀況寫進 `FINDINGS.md`。
 > - 不用替我省配額 —— **覆蓋完整比省幾次生成重要**。真的撞到配額耗盡反而是好事,
 >   照工具給的 `safe_next_action` 續跑即可。
 > - 收工前跑〈收工〉的覆蓋自檢,確認每支工具都被碰過;刻意不測的要寫明理由。
@@ -93,6 +95,13 @@ bash local-checks.sh
      而不只是顯示「沒壞」(造一個舊版必敗的情境)。 -->
 
 ---
+
+## Phase N-1 — 發布(只在 CLAUDE.md §四 已核可時)
+
+<!-- `publish_series` 的 preflight 要**每集** `cover_path`(不 fallback 節目封面),而非 Audicast 節目
+     沒有走 ManifestStore 的寫入口:`notebooklm-cover --manifest` 有品牌鎖,沒拿到
+     `--allow-audicast-branding` 的同意,agent 只能手改 manifest(v0.9.43-rc F-2)。
+     **開場問核可時一併決定封面來源**,把決定寫進這一節。 -->
 
 ## Phase N — skill × MCP 搭配
 

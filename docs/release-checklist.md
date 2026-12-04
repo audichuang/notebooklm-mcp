@@ -129,6 +129,10 @@ surface 腳本只比簽名/enum/欄位,**簽名沒變、語意變了它看不到
 `diff -r -x __pycache__ <old>/notebooklm/_web <new>/notebooklm/_web` 逐檔讀過,`_CALLS` 涉及的模組一定要讀
 (0.8.4 的 set_users 就是這種,見 CHANGELOG v0.9.29)。
 
+**上游 changelog 的 auth/cookie 段有改判準時,把新形狀的憑證補進 `test_precheck_agrees_with_the_sdk_strict_loader`。**
+`_cookies.assert_usable_storage_state` 在上游判準外再加一道本地 backstop,而那支測試只守既有 case:0.8.7 放寬
+「binding 完整就不要求 PSIDTS」(#2534)時它照綠,實際上 pool 已經會拒收 SDK 能用的憑證(v0.9.43)。
+
 **要對某個特定依賴版本跑測試**(例如試 notebooklm-py 的新版):開一個獨立 venv、用它自己的 `bin/python -m pytest`。
 別在共用 venv 上 `uv pip install X==版本` 之後跑 `uv run`(即使帶 `--no-sync`)—— 它可能把 venv 拉回 lock 的版本,
 而你以為在測 X。
