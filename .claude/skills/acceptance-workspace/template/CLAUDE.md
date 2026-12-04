@@ -39,7 +39,8 @@ doppler run -p notebooklm -c prd -- ...   # ❌ 正式帳號 pool,本工作區�
 
 ## 三、憑證會落到磁碟 —— 這是設計,不是洩漏
 
-server 啟動時把 pool 的每個憑證各寫一份到 `/tmp/notebooklm-mcp-auth-*/slot-N.json`
+server 啟動時把 pool 的每個憑證各寫一份到 `${TMPDIR:-/tmp}/notebooklm-mcp-auth-*/slot-N.json`
+(macOS 的 `$TMPDIR` 是 `/var/folders/…/T/`,不是 `/tmp`;Linux 沒設 `TMPDIR` 才落在 `/tmp`)
 (目錄 `0700`、檔案 `0600`),lifespan 結束時整個目錄刪除。
 
 看到這些檔案**不要當成 bug 回報** —— 它是 v0.9.0 的核心改動(身分跟著 client 走,
@@ -69,10 +70,10 @@ server 啟動時把 pool 的每個憑證各寫一份到 `/tmp/notebooklm-mcp-aut
 > if pgrep -f nblm-mcp >/dev/null; then
 >   echo "⚠️ 還有活著的 nblm-mcp —— 不自動刪。對照啟動時間自己挑:"
 >   ps -eo pid,lstart,args | grep '[n]blm-mcp'
->   ls -ld --time-style=full-iso /tmp/notebooklm-mcp-auth-*
+>   ls -ld "${TMPDIR:-/tmp}"/notebooklm-mcp-auth-*   # macOS 看建立時間用 stat -f "%SB %N"
 >   # 目錄是 server 啟動時建的:ctime 對得上某個活 process 的 lstart = 它還在用。
 > else
->   rm -rf /tmp/notebooklm-mcp-auth-*      # 沒有活的,全部都是孤兒
+>   rm -rf "${TMPDIR:-/tmp}"/notebooklm-mcp-auth-*      # 沒有活的,全部都是孤兒
 > fi
 > pgrep -af nblm-mcp     # 前一輪驗收留下的孤兒曾在這台活了 11.5 小時
 > ```
