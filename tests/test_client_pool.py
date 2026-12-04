@@ -607,12 +607,12 @@ async def test_empty_account_label_warns_before_fallback(caplog):
 
 
 def test_precheck_agrees_with_the_sdk_strict_loader(tmp_path):
-    """`good` / `blank-psidts` 兩個 case 上,預驗證與 SDK strict loader 判定一致。
+    """`good` / `blank-psidts` / `binding-without-psidts` 上,預驗證與 SDK strict loader 判定一致。
 
     真實 0.8.1 的 sanitizer 會把空值 row 整列丟掉,所以缺 key 與空值對上游而言都是
     同一種 raise;本地非空值檢查是 backstop。現在擋住 heal 的承重牆是
     `app._lifespan` 持有每個 pool 檔案的 rotation flock,
-    `assert_usable_storage_state` 只負責必要 cookie 的存在與非空。這兩個 case 的
+    `assert_usable_storage_state` 缺不缺交給上游、只補驗收下的值非空。這些 case 的
     等價前提仍由這條迴圈守著。
 
     expired-psidts 沒塞進同一個迴圈,因為 strict loader 使用 NAME_ONLY、明說 never
@@ -621,14 +621,7 @@ def test_precheck_agrees_with_the_sdk_strict_loader(tmp_path):
     """
     # 0.8.7 起 SID + 完整 secondary binding(這裡是 OSID)不需要 PSIDTS(上游 #2534);
     # 瀏覽器登入不一定在 .google.com 留 PSIDTS,我們若仍拒收就是 SDK 能用、server 起不來。
-    binding_only = json.dumps(
-        {
-            "cookies": [
-                {"name": n, "value": "b", "domain": ".google.com", "path": "/"}
-                for n in ("SID", "OSID")
-            ]
-        }
-    )
+    binding_only = _binding_without_psidts_cred()
     cases = {
         "good": (_cred("1"), True),
         "blank-psidts": (_blank_psidts_cred(), False),
@@ -659,12 +652,25 @@ def test_precheck_warns_but_accepts_expired_psidts_that_would_trigger_heal(tmp_p
     assert "unique-secret-psidts-marker-should-not-leak" not in caplog.text
 
 
-async def test_pool_rotation_flock_blocks_inline_heal(monkeypatch, tmp_path):
+def _binding_without_psidts_cred() -> str:
+    """SID + OSID、沒有 PSIDTS:0.8.7 起預驗證放行(#2534),但上游仍會想 RotateCookies 鑄一顆。"""
+    return json.dumps(
+        {
+            "cookies": [
+                {"name": n, "value": "b", "domain": ".google.com", "path": "/"}
+                for n in ("SID", "OSID")
+            ]
+        }
+    )
+
+
+@pytest.mark.parametrize("make_cred", [_expired_psidts_cred, _binding_without_psidts_cred])
+async def test_pool_rotation_flock_blocks_inline_heal(monkeypatch, tmp_path, make_cred):
     """pool 持有 rotation flock 時,生產 loader 不應進入真正的 rotation POST。"""
     from notebooklm._auth import psidts_recovery
     from notebooklm._auth.cookies import build_httpx_cookies_from_storage
 
-    cred = _expired_psidts_cred()
+    cred = make_cred()
     rotation_calls = []
     monkeypatch.setattr(
         psidts_recovery,
