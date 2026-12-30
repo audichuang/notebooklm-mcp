@@ -43,7 +43,7 @@ The install exposes `nblm-mcp` and `notebooklm-cover` on PATH.
 nblm-mcp --via doppler run -p notebooklm -c prd --
 ```
 
-In stdio mode only a ~10 MiB relay stays resident. The full server (and Doppler, via the
+In stdio mode only a ~2 MiB waiter stays resident while idle. The full server (and Doppler, via the
 `--via` prefix) starts on the first tool call and is stopped after 10 idle minutes.
 
 HTTP mode, loopback only:

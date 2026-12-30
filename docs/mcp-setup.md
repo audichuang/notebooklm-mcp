@@ -40,7 +40,7 @@ Project `.mcp.json` entries should use the same zero-path command:
 
 只註冊在會用到的專案(`-s local` 或該專案的 `.mcp.json`),不要用 user scope:每個 session 都會起一組。
 
-`nblm-mcp` 平常只留約 10 MiB 的門面;第一次呼叫工具才用 `--via` 的前綴啟動完整 server(要登入 pool
+`nblm-mcp` 平常只留約 2 MiB 的等待程序;第一次呼叫工具才用 `--via` 的前綴啟動完整 server(要登入 pool
 裡每個帳號,約多等數秒),閒置 10 分鐘後回收。舊寫法 `doppler run … -- nblm-mcp --transport stdio` 仍可用,
 但 doppler 自己會常駐,閒置多約 13 MiB。認證錯誤因此在**第一次呼叫工具時**才出現,不是連線時。
 

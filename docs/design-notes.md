@@ -16,6 +16,9 @@
     延後載入自己的模組省不到,所以是「另一個 process」而不是 lazy import。握手與 list 由一次性子程序
     (`app.serve_catalog`)即時產生而**不落快取檔**:多花約 0.3 秒,換掉「升級後讀到舊清單」這類失效問題。
     `--via` 前綴讓 doppler 只活在後端存續期間;憑證重登後下一次啟動後端就會重抓,不必重啟 MCP。
+    Python 直譯器本身就要約 9 MiB,所以連門面都閒著 5 秒後會 exec 成系統 perl(約 1.6 MiB)只等 stdin,
+    有輸入再 exec 回來(約 0.02 秒,同 PID、同 pipe)。選 perl 是因為 macOS / Ubuntu 內建、不必替每個平台編譯
+    binary;沒有 `/usr/bin/perl` 就維持 Python 門面。
     閒置 600 秒不可小於 `runtime._COOLDOWN_SECONDS`(冷卻表只在後端記憶體)。
     已知限制:套件升級時,活著的 session 會拿舊工具清單配新後端,重連 MCP 才更新清單。
   - `server.py` — thin launcher,只 `from .app import _lifespan, main, mcp`(可被當 `__main__` 跑)

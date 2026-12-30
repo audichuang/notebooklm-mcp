@@ -7,19 +7,29 @@ host 會替**每個** session 起一個 stdio server,多數從頭到尾沒呼叫
 - 其他請求才啟動後端;重放一次 initialize,之後逐行原樣轉送。
 - 沒有進行中請求且閒置 `IDLE_SECONDS` 就關掉後端的 stdin。**一定走 EOF、不送 signal**:
   SIGTERM 不會展開 lifespan,會把憑證目錄留在 $TMPDIR(見 app.py)。
+- 連後端都沒有時,Python 直譯器本身(約 9 MiB)也不留:`doze` 把自己 exec 成只等 stdin 可讀的 perl
+  (約 1.6 MiB),有輸入再 exec 回來。同一個 PID、同一組 pipe,host 看不出差別。
+
+**讀取刻意是單執行緒 + os.read**:exec 會丟掉所有已讀進記憶體的資料,用執行緒或 buffered reader 讀
+stdin,就可能有一行請求剛好被讀走、隨 exec 消失。
 
 後端中途死掉**絕不自動重送**(遠端可能已受理,ADR-0001),只回報錯誤。
 本模組不得 import 套件內其他模組或第三方套件,否則省下的記憶體會悄悄長回來。
 """
 
 import json
-import queue
+import os
+import select
 import subprocess
 import sys
-import threading
 
 # 不可小於 runtime._COOLDOWN_SECONDS:冷卻表只活在後端記憶體,提早回收 = 馬上重試剛被拒的帳號。
 IDLE_SECONDS = 600.0
+# 握手是一小串連續請求,等它靜下來再換身,免得來回 exec。
+DOZE_SECONDS = 5.0
+_PERL = "/usr/bin/perl"
+_WAIT_THEN_EXEC = "vec(my $r,0,1)=1; select($r,undef,undef,undef); exec {$ARGV[0]} @ARGV; die $!"
+_RESUME_ENV = "NBLM_LAZY_INITIALIZE"
 
 # -P:別讓 host 的 cwd 進 sys.path(在 repo 目錄下會載到 repo 副本而不是實裝版)。
 BACKEND = [sys.executable, "-P", "-m", "notebooklm_mcp.server"]
@@ -42,31 +52,25 @@ def _popen(command):
     return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
 
+def doze(initialize):
+    """把本 process 換成等 stdin 的 perl;醒來重跑 `main`。成功就不返回,失敗(沒有 perl)才返回。"""
+    resume = [sys.executable, "-P", "-m", "notebooklm_mcp.lazy", *sys.argv[1:]]
+    env = {**os.environ, _RESUME_ENV: json.dumps(initialize)}
+    try:
+        os.execve(_PERL, [_PERL, "-e", _WAIT_THEN_EXEC, *resume], env)
+    except OSError:
+        return
+
+
 class Relay:
-    def __init__(self, command, stdin, stdout, idle=IDLE_SECONDS):
+    def __init__(self, command, stdin, stdout, idle=IDLE_SECONDS, doze=None, initialize=None):
         self.command, self.stdin, self.stdout, self.idle = command, stdin, stdout, idle
-        self.events = queue.Queue()
+        self.doze, self.initialize = doze, initialize
         self.catalog = {}
-        self.initialize = None
         self.backend = None
         self.ready = False
         self.pending = set()
-
-    def _read(self, stream, source):
-        with stream:
-            for line in stream:
-                try:
-                    message = json.loads(line)
-                except ValueError:
-                    message = None
-                if isinstance(message, dict):
-                    self.events.put((source, message, line))
-                else:
-                    print("nblm-mcp: 略過一行不是 JSON-RPC 的輸入", file=sys.stderr)
-        self.events.put((source, None, b""))
-
-    def _follow(self, stream, source):
-        threading.Thread(target=self._read, args=(stream, source), daemon=True).start()
+        self.partial = {}  # 讀取中的來源(stdin 或後端 process)→ 還沒湊成一行的尾巴
 
     def _reply(self, request_id, **body):
         self._emit(_encode({"jsonrpc": "2.0", "id": request_id, **body}))
@@ -94,7 +98,7 @@ class Relay:
     def _start(self):
         self.backend = _popen(self.command)
         self.ready = False
-        self._follow(self.backend.stdout, self.backend)
+        self.partial[self.backend] = b""
         self._send(_encode({**self.initialize, "id": _HANDSHAKE_ID}) + _encode(_INITIALIZED))
 
     def _send(self, data):
@@ -116,6 +120,8 @@ class Relay:
         method, request_id = message.get("method"), message.get("id")
         if method == "initialize":
             self._load_catalog(message)
+        if method in _LISTS and not self.catalog:  # 剛從 doze 醒來
+            self._load_catalog(self.initialize)
         if method in self.catalog:
             self._reply(request_id, **self.catalog[method])
             return
@@ -146,8 +152,8 @@ class Relay:
             self.pending.discard(message.get("id"))
         self._emit(line)
 
-    def _backend_exited(self):
-        code = self._stop().wait()
+    def _backend_exited(self, code):
+        self._stop()
         if self.ready:
             reason = (
                 f"NotebookLM 後端中途結束(exit {code}),這次呼叫的結果不明:"
@@ -162,27 +168,65 @@ class Relay:
             self._fail(request_id, reason)
         self.pending.clear()
 
+    def _timeout(self):
+        if self.pending:
+            return None
+        if self.backend is not None:
+            return self.idle
+        # 舊後端還沒收屍就 exec,它會變成 zombie;等它的 EOF。
+        dozable = (
+            self.doze and self.initialize and list(self.partial.items()) == [(self.stdin, b"")]
+        )
+        return DOZE_SECONDS if dozable else None
+
+    def _on_idle(self):
+        if self.backend is not None:
+            self._stop()
+            return
+        self.doze(self.initialize)
+        self.doze = None  # 換不了身就維持現狀,別每 5 秒再試
+
+    def _dispatch(self, source, line):
+        try:
+            message = json.loads(line)
+        except ValueError:
+            message = None
+        if not isinstance(message, dict):
+            print("nblm-mcp: 略過一行不是 JSON-RPC 的輸入", file=sys.stderr)
+        elif source is self.stdin:
+            self.handle_client(message, line)
+        elif source is self.backend:
+            self._handle_backend(message, line)
+
+    def _read(self, source):
+        """讀一次;False = client 已關閉 stdin。"""
+        stream = source if source is self.stdin else source.stdout
+        chunk = os.read(stream.fileno(), 1 << 16)
+        if chunk:
+            *lines, self.partial[source] = (self.partial[source] + chunk).split(b"\n")
+            for line in lines:
+                self._dispatch(source, line + b"\n")
+            return True
+        del self.partial[source]
+        stream.close()
+        if source is self.stdin:
+            return False
+        code = source.wait()
+        if source is self.backend:
+            self._backend_exited(code)
+        return True
+
     def run(self):
-        self._follow(self.stdin, None)
+        self.partial[self.stdin] = b""
         try:
             while True:
-                idle = self.backend is not None and not self.pending
-                try:
-                    source, message, line = self.events.get(timeout=self.idle if idle else None)
-                except queue.Empty:
-                    self._stop()
-                    continue
-                if source is None:
-                    if message is None:
+                streams = {s if s is self.stdin else s.stdout: s for s in self.partial}
+                readable, _, _ = select.select(list(streams), [], [], self._timeout())
+                if not readable:
+                    self._on_idle()
+                for stream in readable:
+                    if not self._read(streams[stream]):
                         return
-                    self.handle_client(message, line)
-                elif source is self.backend:
-                    if message is None:
-                        self._backend_exited()
-                    else:
-                        self._handle_backend(message, line)
-                elif message is None:
-                    source.wait()  # 已回收的舊後端:收屍
         finally:
             if self.backend is not None:
                 backend = self._stop()
@@ -190,6 +234,7 @@ class Relay:
                     backend.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     pass  # 已收到 EOF,會自己收尾;別為了等它卡住 host 關閉
+                backend.stdout.close()
 
 
 def main():
@@ -203,4 +248,12 @@ def main():
 
         full_server()
         return
-    Relay(prefix + BACKEND, sys.stdin.buffer, sys.stdout.buffer).run()
+    # pop:別漏給後端。有值 = 從 doze 醒來,握手早就做過了。
+    initialize = json.loads(os.environ.pop(_RESUME_ENV, "null"))
+    Relay(
+        prefix + BACKEND, sys.stdin.buffer, sys.stdout.buffer, doze=doze, initialize=initialize
+    ).run()
+
+
+if __name__ == "__main__":
+    main()

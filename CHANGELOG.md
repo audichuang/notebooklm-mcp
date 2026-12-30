@@ -6,7 +6,7 @@
 深入的專題另有獨立文件:
 [notebooklm-py 0.8.0 升級筆記](docs/notebooklm-py-0.8-upgrade.md)、[ADR](docs/adr/)。
 
-## 未發版 —— 閒置記憶體 86 → 9.5 MiB:用到工具才啟動 server
+## 未發版 —— 閒置記憶體 86 → 1.6 MiB:用到工具才啟動 server
 
 **症狀**:Mac mini 上 13 個與 podcast 無關的 Claude Code session 各常駐一組,合計約 1.1 GiB(每組 doppler 約 13、
 python 約 72 MiB),從沒被呼叫過也一樣。跑 3 小時與 15 小時的用量相同,不是洩漏,是啟動就全載入、全登入。
@@ -15,10 +15,13 @@ python 約 72 MiB),從沒被呼叫過也一樣。跑 3 小時與 15 小時的用
 呼叫工具才啟動完整 server,閒置 10 分鐘以 stdin EOF 回收。新參數 `--via <前綴…>` 讓 doppler 也只在那段時間活著;
 舊的註冊寫法不改也能用(只是 doppler 仍常駐)。HTTP / SSE 與 `python -m notebooklm_mcp.server` 行為不變。
 
+門面自己也不留 Python(直譯器就要約 9 MiB):靜下來 5 秒後 exec 成系統 perl 只等 stdin,有輸入再 exec 回來,
+同一個 PID、同一組 pipe。讀取因此改成單執行緒 `os.read`,避免請求被讀進記憶體後隨 exec 消失。
+
 **行為差異**:憑證壞掉改在第一次呼叫工具時回報,不再是連線失敗;後端中途死掉會回報「結果不明」且不重送,下一次呼叫
 會起新的後端(以前要重啟 MCP)。使用中比以前多約 10 MiB。
 
-**驗證**:stg 真帳號量到閒置 9.5 → 使用中約 100 → 回收後 9.5 MiB,再次呼叫正常,憑證目錄無殘留;真的 Claude Code
+**驗證**:stg 真帳號量到閒置 1.6 → 使用中約 100～110 → 等滿 10 分鐘回收後 1.6 MiB,再次呼叫正常,憑證目錄無殘留;真的 Claude Code
 session 不用工具時不啟動後端、連續呼叫正常。
 
 ## v0.9.43 —— notebooklm-py 0.8.7;必要 cookie 判準跟上上游放寬

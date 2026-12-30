@@ -189,7 +189,7 @@ def test_via_prefixes_the_backend_command(monkeypatch):
     seen = {}
 
     class Fake:
-        def __init__(self, command, *_):
+        def __init__(self, command, *_, **__):
             seen["command"] = command
 
         def run(self):
@@ -211,3 +211,55 @@ def test_everything_but_plain_stdio_goes_to_the_full_server(monkeypatch, args):
     monkeypatch.setattr(sys, "argv", ["nblm-mcp", *args])
     lazy.main()
     assert called == [True]
+
+
+def test_unused_facade_becomes_a_tiny_waiter_and_wakes_on_the_same_pid(tmp_path):
+    """真的 exec:沒在用時連 Python 都不留,醒來後不漏訊息、不必重新握手。"""
+    script = tmp_path / "backend.py"
+    script.write_text(_BACKEND)
+    log = tmp_path / "log"
+    code = "import notebooklm_mcp.lazy as z; z.DOZE_SECONDS = 0.2; z.main()"
+    command = [sys.executable, "-c", code, "--via", sys.executable, str(script), str(log)]
+
+    def is_dozing(pid):
+        ps = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True)
+        return "perl" in ps.stdout.split(" -e ")[0]
+
+    def wait_for_doze(pid):
+        deadline = time.monotonic() + 20
+        while not is_dozing(pid):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+
+        def request(id, method, **params):
+            message = {"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+            process.stdin.write(json.dumps(message).encode() + b"\n")
+            process.stdin.flush()
+            reply = json.loads(process.stdout.readline())
+            assert reply["id"] == id
+            return reply["result"]
+
+        info = {"name": "t", "version": "0"}
+        request(0, "initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo=info)
+        tools = request(1, "tools/list")
+        wait_for_doze(process.pid)
+        assert request(2, "tools/list") == tools  # 醒來的 process 沒有清單,要重建得一樣
+        assert not log.exists()
+        # 一次寫入兩行:exec 前後都不能掉任何一行
+        call = {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "x"}}
+        wait_for_doze(process.pid)
+        process.stdin.write(b'{"jsonrpc":"2.0","id":3,"method":"ping"}\n')
+        process.stdin.write(json.dumps(call).encode() + b"\n")
+        process.stdin.flush()
+        assert json.loads(process.stdout.readline())["id"] == 3
+        assert "pid" in json.loads(process.stdout.readline())["result"]
+        process.stdin.close()
+        assert process.wait(20) == 0
+    assert log.read_text().split() == ["start", "notifications/initialized", "exit"]
+
+
+def test_without_perl_the_facade_just_keeps_running(monkeypatch):
+    monkeypatch.setattr(lazy, "_PERL", "/nonexistent/perl")
+    assert lazy.doze({"id": 0}) is None
