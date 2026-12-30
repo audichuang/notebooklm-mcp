@@ -936,7 +936,7 @@ def test_console_script_name_does_not_collide_with_upstream():
     import importlib.metadata as md
 
     ours = {ep.name: ep.value for ep in md.distribution("notebooklm-mcp").entry_points}
-    assert ours.get("nblm-mcp") == "notebooklm_mcp.server:main"
+    assert ours.get("nblm-mcp") == "notebooklm_mcp.lazy:main"
     assert "notebooklm-mcp" not in ours, (
         "重新宣告 notebooklm-mcp 會撞上 notebooklm-py 的同名 script,全新安裝會拿到壞的那支"
     )

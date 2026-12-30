@@ -57,7 +57,7 @@ login = ["notebooklm-py[browser]>=0.8.7,<0.9"]
 # 就 ModuleNotFoundError,等於裝完就是壞的。改名是唯一能讓它「確定性正確」的辦法
 # (留著舊名只會變成升級裝有時好、全新裝一定壞的不決定性)。詳見
 # docs/notebooklm-py-0.8-upgrade.md。`notebooklm-cover` 不撞名,維持原樣。
-nblm-mcp = "notebooklm_mcp.server:main"
+nblm-mcp = "notebooklm_mcp.lazy:main"
 notebooklm-cover = "notebooklm_mcp.cover_cli:main"
 
 [dependency-groups]

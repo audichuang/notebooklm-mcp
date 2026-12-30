@@ -29,8 +29,8 @@ uv tool install pre-commit && pre-commit install && git config blame.ignoreRevsF
 # 消費端安裝(@latest = 最新發版,不追 master)
 uv tool install --python 3.12 --force --reinstall "git+https://github.com/audichuang/notebooklm-mcp.git@latest"
 
-# 跑 MCP server(認證由 doppler 注入 NOTEBOOKLM_AUTH_JSON);repo 內開發用 uv run python -m notebooklm_mcp.server
-doppler run -p notebooklm -c prd -- nblm-mcp --transport stdio
+# 跑 MCP server(認證由 doppler 注入 NOTEBOOKLM_AUTH_JSON);repo 內開發用 uv run python -m notebooklm_mcp.server(直接起完整 server)
+nblm-mcp --via doppler run -p notebooklm -c prd --
 #   HTTP 模式:--transport streamable-http --host 127.0.0.1 --port 8484
 #   ⚠️ streamable-http / sse「無認證」——勿綁非 loopback host(同網段可驅動帳號);
 #      **且只能給單一 client**(每 session 一個 lifespan 會互相換掉 process 全域 pool,
@@ -56,7 +56,8 @@ doppler run -p notebooklm -c prd -- nblm-mcp --transport stdio
 | 模組 | 角色 | 動之前 |
 |---|---|---|
 | `app.py` | FastMCP app + 工具註冊 + lifespan(多帳號 client pool)+ 多 transport main | 憑證落檔與重鑄護欄見 [gotchas-pool](docs/gotchas-pool.md) —— **這一區破功不會當場出錯**(cookie 被本 process 重鑄是另外兩台 VM 下次啟動才掛;帳號記錯是兩邊都成功);決策推導 [ADR-0010](docs/adr/0010-quota-failover-rides-the-zero-side-effect-refusal.md) |
-| `server.py` | thin launcher(可當 `__main__` 跑) | — |
+| `lazy.py` | `nblm-mcp` 的 stdio 入口:閒置只留約 10 MiB 的門面,用到工具才啟動 `server.py`,閒置 10 分鐘回收 | **只准 stdlib**(import 套件內模組 = 記憶體長回來,`tests/test_lazy.py` 鎖著);回收一律走 stdin EOF 不送 signal(否則憑證目錄殘留);後端死掉不自動重送。後端 process 內的狀態活不過回收,要跨呼叫的一律進 manifest |
+| `server.py` | 完整 server 的 thin launcher(`lazy.py` 的後端;可當 `__main__` 跑) | — |
 | `tools_basic.py` | notebook / source / artifact / `chat_ask` 的薄包 + 讀取觀測面 | — |
 | `tools_podcast.py` | manifest-backed audio attempt:durable generate / reconcile / adopt / finalize / retract | **先讀 [ADR-0009](docs/adr/0009-retracted-attempts-are-tombstones.md)** —— 四個不變式各自被真實事故驗證過,而踩過的坑是**只補一條路徑**(attempt 建立有兩個分支、清理義務有三個入口)。**寫任何狀態相關的指引訊息前先讀 [gotchas-attempt.md](docs/gotchas-attempt.md) 的紅線**——一律由 `attempt_guidance` 的 `attempt_capabilities()` / `attempt_next_step()` 產生,不准手寫 if/else,這個根因已現形七次。**series 的自動轉換表(re-arm / supersede / 直接送)唯一來源是 `_series_redispatch_kind`**,別在 active 分支再比 dispatch/remote 字面值。**收尾(finalize → promote)只走 `_complete_attempt`**,呼叫點依 `CompletionStopped.kind` 分流;finalize checkpoint 的形狀只在 `audio_finalize`(`feedback_upload` / `adopt_feedback_source`),別在這裡再長 `.get()` 鏈,也別讓收尾呼叫點各排一串 except |
 | `attempt_guidance.py` | 狀態相關指引的**唯一合法來源**:`attempt_capabilities()`(→ `safe_next_action` 等結論)/ `attempt_next_step()`(→ 可執行的一句話)/ `retract_hint()` / `cleanup_sentence()` / `regeneration_entry_point()`,以及 `ACTION_*` / `SAFE_NEXT_ACTIONS` 字面值。純函式,不 import `tools_podcast` | 先讀 [gotchas-attempt.md](docs/gotchas-attempt.md) 的紅線;`attempt_next_step()` 的分支順序必須與 `safe_next_action` 優先序逐字對齊(`tests/test_attempt_capabilities.py` 笛卡爾積鎖著);`attempt_admission` 的指引仍由 `tools_podcast._admission_next_step` 注入,別讓它直接 import 本模組 |

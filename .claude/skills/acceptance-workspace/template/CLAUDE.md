@@ -67,7 +67,7 @@ server 啟動時把 pool 的每個憑證各寫一份到 `${TMPDIR:-/tmp}/noteboo
 > 改成「有活的就不自動刪,印對照表讓人判斷」:
 >
 > ```bash
-> if pgrep -f nblm-mcp >/dev/null; then
+> if pgrep -f 'nblm-mcp|notebooklm_mcp.server' >/dev/null; then
 >   echo "⚠️ 還有活著的 nblm-mcp —— 不自動刪。對照啟動時間自己挑:"
 >   ps -eo pid,lstart,args | grep '[n]blm-mcp'
 >   ls -ld "${TMPDIR:-/tmp}"/notebooklm-mcp-auth-*   # macOS 看建立時間用 stat -f "%SB %N"
@@ -75,7 +75,7 @@ server 啟動時把 pool 的每個憑證各寫一份到 `${TMPDIR:-/tmp}/noteboo
 > else
 >   rm -rf "${TMPDIR:-/tmp}"/notebooklm-mcp-auth-*      # 沒有活的,全部都是孤兒
 > fi
-> pgrep -af nblm-mcp     # 前一輪驗收留下的孤兒曾在這台活了 11.5 小時
+> pgrep -af 'nblm-mcp|notebooklm_mcp.server'     # 前一輪驗收留下的孤兒曾在這台活了 11.5 小時
 > ```
 >
 > 展開真的跑完就會刪乾淨 —— 那條實測過(30 次自起實驗給 30 秒寬限時 0/3 殘留)。

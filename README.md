@@ -40,8 +40,11 @@ The install exposes `nblm-mcp` and `notebooklm-cover` on PATH.
 ## Run the MCP server
 
 ```bash
-doppler run -p notebooklm -c prd -- nblm-mcp --transport stdio
+nblm-mcp --via doppler run -p notebooklm -c prd --
 ```
+
+In stdio mode only a ~10 MiB relay stays resident. The full server (and Doppler, via the
+`--via` prefix) starts on the first tool call and is stopped after 10 idle minutes.
 
 HTTP mode, loopback only:
 
@@ -81,10 +84,12 @@ shared across machines.
 ## Local smoke
 
 ```bash
-timeout 8 doppler run -p notebooklm -c prd -- nblm-mcp --transport stdio < /dev/null
+timeout 60 doppler run -p notebooklm -c prd -- \
+  ~/.local/share/uv/tools/notebooklm-mcp/bin/python -P -m notebooklm_mcp.server < /dev/null
 ```
 
-Expected: no traceback and no auth error. Stdio may exit when stdin closes.
+Expected: no traceback and no auth error. Stdio may exit when stdin closes. (`nblm-mcp` itself does not
+touch credentials until a tool is called, so it cannot be used for this check.)
 
 ## Cover CLI
 

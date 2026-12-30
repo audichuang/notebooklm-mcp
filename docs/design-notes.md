@@ -12,6 +12,12 @@
   - `app.py` — 真正的 FastMCP app + 工具註冊 + lifespan(長駐單一 client,跨長生成不掉線)+ 多 transport
     main。獨立模組以確保「唯一 mcp instance」,不論用什麼方式啟動。帶 server-level `instructions`
     (骨架:主流程+env+鐵律,指回 skill;**刻意不複製 SKILL.md 以免漂移**)供無 skill 的原生 client。
+  - `lazy.py` — `nblm-mcp` 的 stdio 門面。完整 server 閒置要約 72 MiB,其中約 46 MiB 是 mcp / pydantic / httpx,
+    延後載入自己的模組省不到,所以是「另一個 process」而不是 lazy import。握手與 list 由一次性子程序
+    (`app.serve_catalog`)即時產生而**不落快取檔**:多花約 0.3 秒,換掉「升級後讀到舊清單」這類失效問題。
+    `--via` 前綴讓 doppler 只活在後端存續期間;憑證重登後下一次啟動後端就會重抓,不必重啟 MCP。
+    閒置 600 秒不可小於 `runtime._COOLDOWN_SECONDS`(冷卻表只在後端記憶體)。
+    已知限制:套件升級時,活著的 session 會拿舊工具清單配新後端,重連 MCP 才更新清單。
   - `server.py` — thin launcher,只 `from .app import _lifespan, main, mcp`(可被當 `__main__` 跑)
   - `tools_basic.py` — notebook / source / `generate_audio` / artifact / `chat_ask`(薄包,`zh_Hant` 預設)。
     含讀取/觀測面:`artifact_list`(列筆記本現有 artifact,救援/對帳用)、`source_list`、

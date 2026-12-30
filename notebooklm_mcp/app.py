@@ -549,8 +549,23 @@ from ._heartbeat import install as _install_heartbeat  # noqa: E402 —— 同�
 _install_heartbeat(mcp._tool_manager.list_tools())
 
 
+def serve_catalog() -> None:
+    """只回答握手與 list 的一次性 stdio server(`lazy.py` 用):不跑 lifespan,所以不需憑證。"""
+
+    @contextlib.asynccontextmanager
+    async def no_clients(_server: object) -> AsyncIterator[None]:
+        yield
+
+    mcp._mcp_server.lifespan = no_clients
+    mcp.run(transport="stdio")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="NotebookLM MCP server")
+    parser = argparse.ArgumentParser(
+        description="NotebookLM MCP server",
+        epilog="stdio 模式用到工具才啟動後端;後端的啟動前綴放最後,例如:"
+        "nblm-mcp --via doppler run -p notebooklm -c prd --",
+    )
     parser.add_argument("--transport", choices=["stdio", "streamable-http", "sse"], default="stdio")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8484)

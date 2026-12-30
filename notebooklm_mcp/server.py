@@ -1,6 +1,6 @@
 """Thin launcher. The real app + tool registration live in ``app.py`` (a module
 that is never executed as ``__main__``), so ``python -m notebooklm_mcp.server``,
-the ``notebooklm-mcp`` console script, and direct imports all share ONE ``mcp``
+the ``nblm-mcp`` console script (through ``lazy.py``), and direct imports all share ONE ``mcp``
 instance with the tools registered on it.
 
 Re-exports ``mcp`` / ``main`` / ``_lifespan`` for backwards-compatible imports.
