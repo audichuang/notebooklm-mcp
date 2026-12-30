@@ -11,7 +11,9 @@ host 會替**每個** session 起一個 stdio server,多數從頭到尾沒呼叫
   (約 1.6 MiB),有輸入再 exec 回來。同一個 PID、同一組 pipe,host 看不出差別。
 
 **讀取刻意是單執行緒 + os.read**:exec 會丟掉所有已讀進記憶體的資料,用執行緒或 buffered reader 讀
-stdin,就可能有一行請求剛好被讀走、隨 exec 消失。
+stdin,就可能有一行請求剛好被讀走、隨 exec 消失。寫往後端則不能阻塞:後端可能正卡在寫
+大型回應,這時阻塞寫入 = 兩邊互等,永久卡死。寫往 host 同理。做法是 select 說可寫時只寫 PIPE_BUF 以內
+(POSIX 保證不阻塞),不去動可能與別人共用的 fd 旗標。
 
 後端中途死掉**絕不自動重送**(遠端可能已受理,ADR-0001),只回報錯誤。
 本模組不得 import 套件內其他模組或第三方套件,否則省下的記憶體會悄悄長回來。
@@ -22,6 +24,7 @@ import os
 import select
 import subprocess
 import sys
+import time
 
 # 不可小於 runtime._COOLDOWN_SECONDS:冷卻表只活在後端記憶體,提早回收 = 馬上重試剛被拒的帳號。
 IDLE_SECONDS = 600.0
@@ -49,7 +52,28 @@ def _encode(message):
 
 
 def _popen(command):
-    return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+
+
+def _fetch_catalog(initialize):
+    """握手與各 list 的回應,`{方法: {"result"|"error": …}}`;拿不齊就回空 dict。"""
+    requests = [{**initialize, "id": "initialize"}, _INITIALIZED]
+    requests += [{"jsonrpc": "2.0", "id": method, "method": method} for method in _LISTS]
+    catalog = {}
+    try:
+        with _popen(_CATALOG) as process, open(process.stdout.fileno(), "rb", closefd=False) as out:
+            data = b"".join(map(_encode, requests))
+            while data:  # bufsize=0 的 write 可能只寫一部分
+                data = data[process.stdin.write(data) :]
+            # 收齊才關 stdin:server 一讀到 EOF 就取消還在處理的請求。
+            while len(catalog) < len(_LISTS) + 1:
+                message = json.loads(out.readline())
+                if message.get("id") in ("initialize", *_LISTS):  # 其餘是通知
+                    body = {key: message[key] for key in ("result", "error") if key in message}
+                    catalog[message["id"]] = body
+    except (OSError, ValueError, AttributeError):  # 起不來、提早結束(readline 回空)、輸出被截斷
+        return {}
+    return catalog
 
 
 def doze(initialize):
@@ -68,7 +92,10 @@ class Relay:
         self.doze, self.initialize = doze, initialize
         self.catalog = {}
         self.backend = None
-        self.ready = False
+        self.ready = False  # 後端回了握手
+        self.held = bytearray()  # 握手完成前先留著的請求:後端起不來時,才能確定「沒有送出」
+        self.outbox = bytearray()  # 等著寫給後端
+        self.replies = bytearray()  # 等著寫給 host
         self.pending = set()
         self.partial = {}  # 讀取中的來源(stdin 或後端 process)→ 還沒湊成一行的尾巴
 
@@ -79,51 +106,40 @@ class Relay:
         self._reply(request_id, error={"code": -32603, "message": message})
 
     def _emit(self, line):
-        self.stdout.write(line)
-        self.stdout.flush()
-
-    def _load_catalog(self, initialize):
-        self.initialize = initialize
-        requests = [{**initialize, "id": "initialize"}, _INITIALIZED]
-        requests += [{"jsonrpc": "2.0", "id": method, "method": method} for method in _LISTS]
-        with _popen(_CATALOG) as process:
-            process.stdin.write(b"".join(map(_encode, requests)))
-            process.stdin.flush()
-            # 收齊才關 stdin:server 一讀到 EOF 就取消還在處理的請求。
-            while len(self.catalog) < len(_LISTS) + 1 and (line := process.stdout.readline()):
-                message = json.loads(line)
-                body = {key: message[key] for key in ("result", "error") if key in message}
-                self.catalog[message["id"]] = body
+        self.replies += line
 
     def _start(self):
         self.backend = _popen(self.command)
-        self.ready = False
         self.partial[self.backend] = b""
-        self._send(_encode({**self.initialize, "id": _HANDSHAKE_ID}) + _encode(_INITIALIZED))
+        self.ready = False
+        self.held = bytearray(_encode(_INITIALIZED))
+        self.outbox = bytearray(_encode({**self.initialize, "id": _HANDSHAKE_ID}))
 
-    def _send(self, data):
+    @staticmethod
+    def _flush(stream, buffer):
         try:
-            self.backend.stdin.write(data)
-            self.backend.stdin.flush()
+            del buffer[: os.write(stream.fileno(), buffer[: select.PIPE_BUF])]
         except OSError:
-            pass  # 後端剛死:它的 stdout EOF 會走 _backend_exited,由那裡回報 pending
+            buffer.clear()  # 對方已關閉。後端死掉由它的 stdout EOF 回報 pending;host 走了由 stdin EOF 收尾
 
     def _stop(self):
         backend, self.backend = self.backend, None
-        try:
-            backend.stdin.close()
-        except OSError:
-            pass
-        return backend
+        self.held, self.outbox = bytearray(), bytearray()
+        backend.stdin.close()
 
     def handle_client(self, message, line=None):
         method, request_id = message.get("method"), message.get("id")
         if method == "initialize":
-            self._load_catalog(message)
-        if method in _LISTS and not self.catalog:  # 剛從 doze 醒來
-            self._load_catalog(self.initialize)
-        if method in self.catalog:
-            self._reply(request_id, **self.catalog[method])
+            self.initialize, self.catalog = message, {}
+        if method == "initialize" or method in _LISTS:
+            # 沒有 = 第一次握手,或剛從 doze 醒來
+            self.catalog = self.catalog or _fetch_catalog(self.initialize)
+            if self.catalog:
+                self._reply(request_id, **self.catalog[method])
+            else:
+                self._fail(
+                    request_id, "NotebookLM 工具清單載入失敗,原因在 MCP server 的 stderr log"
+                )
             return
         if method == "ping":
             self._reply(request_id, result={})
@@ -142,12 +158,19 @@ class Relay:
             return
         if is_request:
             self.pending.add(request_id)
-        self._send(line or _encode(message))
+        line = line or _encode(message)
+        # 對後端反問的回應不能等握手:後端可能正等著它才肯完成握手
+        if self.ready or method is None:
+            self.outbox += line
+        else:
+            self.held += line
 
     def _handle_backend(self, message, line):
         if "method" not in message:
-            if message.get("id") == _HANDSHAKE_ID:
+            if not self.ready and message.get("id") == _HANDSHAKE_ID:
                 self.ready = True
+                self.outbox += self.held
+                self.held = bytearray()
                 return
             self.pending.discard(message.get("id"))
         self._emit(line)
@@ -174,10 +197,8 @@ class Relay:
         if self.backend is not None:
             return self.idle
         # 舊後端還沒收屍就 exec,它會變成 zombie;等它的 EOF。
-        dozable = (
-            self.doze and self.initialize and list(self.partial.items()) == [(self.stdin, b"")]
-        )
-        return DOZE_SECONDS if dozable else None
+        settled = list(self.partial.items()) == [(self.stdin, b"")] and not self.replies
+        return DOZE_SECONDS if settled and self.doze and self.initialize else None
 
     def _on_idle(self):
         if self.backend is not None:
@@ -198,7 +219,7 @@ class Relay:
         elif source is self.backend:
             self._handle_backend(message, line)
 
-    def _read(self, source):
+    def _read(self, source, grace=5.0):
         """讀一次;False = client 已關閉 stdin。"""
         stream = source if source is self.stdin else source.stdout
         chunk = os.read(stream.fileno(), 1 << 16)
@@ -211,30 +232,49 @@ class Relay:
         stream.close()
         if source is self.stdin:
             return False
-        code = source.wait()
+        try:
+            code = source.wait(timeout=grace)
+        except subprocess.TimeoutExpired:  # 關了 stdout 卻還沒結束:不等它,別卡住其他人
+            code = None
         if source is self.backend:
             self._backend_exited(code)
         return True
+
+    def _poll(self, timeout):
+        """等一次、寫一點;回傳可讀的來源與這次有沒有動靜。"""
+        sources = {s if s is self.stdin else s.stdout: s for s in self.partial}
+        buffers = {self.stdout: self.replies} if self.replies else {}
+        if self.outbox:
+            buffers[self.backend.stdin] = self.outbox
+        readable, writable, _ = select.select(list(sources), list(buffers), [], timeout)
+        for stream in writable:
+            self._flush(stream, buffers[stream])
+        return [sources[stream] for stream in readable], bool(readable or writable)
+
+    def _drain(self):
+        """host 走了:讓每個後端讀到 EOF,並繼續讀掉輸出 —— 沒人讀的話,它會卡在寫入而清不掉憑證。"""
+        if self.backend is not None:
+            self._stop()
+        self.partial.pop(self.stdin, None)
+        deadline = time.monotonic() + 5  # 別為了等它卡住 host 關閉
+        while (self.partial or self.replies) and (left := deadline - time.monotonic()) > 0:
+            for source in self._poll(left)[0]:
+                self._read(source, max(0, deadline - time.monotonic()))
+        for backend in self.partial:
+            backend.stdout.close()
 
     def run(self):
         self.partial[self.stdin] = b""
         try:
             while True:
-                streams = {s if s is self.stdin else s.stdout: s for s in self.partial}
-                readable, _, _ = select.select(list(streams), [], [], self._timeout())
-                if not readable:
+                readable, active = self._poll(self._timeout())
+                if not active:
                     self._on_idle()
-                for stream in readable:
-                    if not self._read(streams[stream]):
+                for source in readable:
+                    if not self._read(source):
                         return
         finally:
-            if self.backend is not None:
-                backend = self._stop()
-                try:
-                    backend.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass  # 已收到 EOF,會自己收尾;別為了等它卡住 host 關閉
-                backend.stdout.close()
+            self._drain()
 
 
 def main():

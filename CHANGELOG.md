@@ -6,7 +6,7 @@
 深入的專題另有獨立文件:
 [notebooklm-py 0.8.0 升級筆記](docs/notebooklm-py-0.8-upgrade.md)、[ADR](docs/adr/)。
 
-## 未發版 —— 閒置記憶體 86 → 1.6 MiB:用到工具才啟動 server
+## v0.9.44 —— 閒置記憶體 86 → 1.6 MiB:用到工具才啟動 server
 
 **症狀**:Mac mini 上 13 個與 podcast 無關的 Claude Code session 各常駐一組,合計約 1.1 GiB(每組 doppler 約 13、
 python 約 72 MiB),從沒被呼叫過也一樣。跑 3 小時與 15 小時的用量相同,不是洩漏,是啟動就全載入、全登入。
@@ -22,7 +22,12 @@ python 約 72 MiB),從沒被呼叫過也一樣。跑 3 小時與 15 小時的用
 會起新的後端(以前要重啟 MCP)。使用中比以前多約 10 MiB。
 
 **驗證**:stg 真帳號量到閒置 1.6 → 使用中約 100～110 → 等滿 10 分鐘回收後 1.6 MiB,再次呼叫正常,憑證目錄無殘留;真的 Claude Code
-session 不用工具時不啟動後端、連續呼叫正常。
+session 不用工具時不啟動後端、連續呼叫正常。`uv lock --upgrade` 對齊傳遞依賴(starlette 1.11、sse-starlette 5、
+uvicorn 0.58 等),13,537 離線測試。沒有實際生成音檔(生成路徑未改)。
+
+**發版前審查**:Codex 兩輪找到門面的大訊息互等卡死、已送出的呼叫誤報「沒有送出」、關閉時憑證目錄可能殘留、清單子程序
+失敗拖垮整條連線等,都已修並補測試;另在 macOS / Linux 各跑 1,500 筆隨機大小請求,每筆剛好回一次。驗收範本
+`nblm-admin.py` 的兩項(刪 artifact 前沒驗歸屬、載入憑證沒持 rotation 鎖)未修,只影響 stg 測試帳號。
 
 ## v0.9.43 —— notebooklm-py 0.8.7;必要 cookie 判準跟上上游放寬
 

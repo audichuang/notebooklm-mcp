@@ -21,8 +21,16 @@ log = open(sys.argv[1], "a", buffering=1)
 print("start", file=log)
 if len(sys.argv) > 2 and sys.argv[2] == "refuse":
     sys.exit(3)
-for line in sys.stdin:
+if len(sys.argv) > 2 and sys.argv[2] == "die-in-handshake":
+    time.sleep(0.5)
+    print("early" if b"tools/call" in os.read(0, 1 << 20) else "held", file=log)
+    sys.exit(3)
+mode = sys.argv[2] if len(sys.argv) > 2 else ""
+for line in iter(sys.stdin.readline, ""):
     m = json.loads(line)
+    if mode == "ask" and m.get("method") == "initialize":
+        print('{"jsonrpc": "2.0", "id": "srv1", "method": "ping"}', flush=True)
+        assert json.loads(sys.stdin.readline())["id"] == "srv1"
     if "id" not in m:
         print(m["method"], file=log)
         continue
@@ -32,7 +40,13 @@ for line in sys.stdin:
             os._exit(4)
         if name == "slow":
             time.sleep(1.2)
-    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"pid": os.getpid()}}), flush=True)
+    result = {"pid": os.getpid()}
+    if m.get("params", {}).get("name") == "big":
+        result["pad"] = "x" * (1 << 20)
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+if mode == "linger":
+    os.close(1)
+    time.sleep(12)
 print("exit", file=log)
 """
 
@@ -46,6 +60,12 @@ class Client:
         in_r, self._in = os.pipe()
         out_r, out_w = os.pipe()
         self._messages: queue.Queue = queue.Queue()
+        self.reading = threading.Event()
+        self.reading.set()
+        # 寫入放背景:門面卡死時要在 receive() 逾時失敗,不是連測試一起卡住
+        self._outgoing: queue.Queue = queue.Queue()
+        self._writer = threading.Thread(target=self._write, daemon=True)
+        self._writer.start()
         self._out = os.fdopen(out_w, "wb")
         relay = lazy.Relay(
             [sys.executable, str(script), str(self.log), *extra],
@@ -58,16 +78,27 @@ class Client:
         self._reader = threading.Thread(target=self._read, args=(out_r,), daemon=True)
         self._reader.start()
 
+    def _write(self):
+        with os.fdopen(self._in, "wb", buffering=0) as stream:
+            while data := self._outgoing.get():
+                while data:
+                    data = data[stream.write(data) :]
+
     def _read(self, fd):
         with os.fdopen(fd, "rb") as stream:
-            for line in stream:
+            while True:
+                if not stream.peek(1):  # 等到有資料再看 host 是不是「還沒開始讀」
+                    return
+                self.reading.wait()
+                if not (line := stream.readline()):
+                    return
                 self._messages.put(json.loads(line))
 
     def send(self, method, id=None, **params):
         message = {"jsonrpc": "2.0", "method": method, "params": params}
         if id is not None:
             message["id"] = id
-        os.write(self._in, json.dumps(message).encode() + b"\n")
+        self._outgoing.put(json.dumps(message).encode() + b"\n")
 
     def receive(self):
         return self._messages.get(timeout=20)
@@ -99,7 +130,8 @@ class Client:
             time.sleep(0.02)
 
     def close(self):
-        os.close(self._in)
+        self._outgoing.put(b"")
+        self._writer.join(20)
         self.thread.join(20)
         assert not self.thread.is_alive()
         self._out.close()
@@ -170,12 +202,105 @@ def test_backend_that_cannot_start_says_the_call_was_not_sent(tmp_path):
     assert "沒有送出" in reply["error"]["message"]
 
 
+def test_calls_wait_for_the_handshake_so_not_sent_is_true(tmp_path):
+    client = Client(tmp_path, "die-in-handshake")
+    client.initialize()
+    reply = client.request("tools/call", 1, name="x")
+    client.close()
+    assert "沒有送出" in reply["error"]["message"]
+    assert client.events() == ["start", "held"]
+
+
+def test_large_messages_in_both_directions_do_not_deadlock(tmp_path):
+    client = Client(tmp_path)
+    client.initialize()
+    client.request("tools/call", 1, name="x")
+    for id in range(2, 8):
+        client.send("tools/call", id, name="big", text="y" * 500_000)
+    assert [client.receive()["id"] for _ in range(2, 8)] == list(range(2, 8))
+    client.close()
+
+
+def test_host_leaving_mid_response_still_lets_the_backend_clean_up(tmp_path):
+    client = Client(tmp_path)
+    client.initialize()
+    client.request("tools/call", 1, name="x")
+    client.send("tools/call", 2, name="big")
+    client.close()
+    assert client.events()[-1] == "exit"
+
+
+def test_host_id_equal_to_the_internal_handshake_id_is_answered(tmp_path):
+    client = Client(tmp_path)
+    client.initialize()
+    assert "result" in client.request("tools/call", lazy._HANDSHAKE_ID, name="x")
+    client.close()
+
+
+@pytest.mark.parametrize("output", ["", '{"jsonrpc": "2.0", "id": "init'])
+def test_broken_catalog_only_fails_that_request(tmp_path, monkeypatch, output):
+    client = Client(tmp_path)
+    good = lazy._CATALOG
+    monkeypatch.setattr(lazy, "_CATALOG", [sys.executable, "-c", f"print({output!r}, end='')"])
+    reply = client.request("initialize", 0, protocolVersion="2025-06-18", capabilities={})
+    assert "載入失敗" in reply["error"]["message"]
+    assert client.events() == []
+    monkeypatch.setattr(lazy, "_CATALOG", good)
+    client.initialize()
+    assert "result" in client.request("tools/call", 1, name="x")
+    client.close()
+
+
 def test_missing_launcher_executable_is_reported_not_raised(tmp_path):
-    out_r, out_w = os.pipe()
-    with os.fdopen(out_r, "rb") as reader, os.fdopen(out_w, "wb") as writer:
-        relay = lazy.Relay([str(tmp_path / "nope")], None, writer)
-        relay.handle_client({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}})
-        assert "沒有送出" in json.loads(reader.readline())["error"]["message"]
+    relay = lazy.Relay([str(tmp_path / "nope")], None, None)
+    relay.handle_client({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}})
+    assert "沒有送出" in json.loads(relay.replies)["error"]["message"]
+
+
+def test_host_that_writes_everything_before_reading_is_not_deadlocked(tmp_path):
+    client = Client(tmp_path)
+    client.initialize()
+    client.reading.clear()
+    client.send("tools/call", 1, name="big")
+    client.send("tools/call", 2, name="big", text="y" * 500_000)
+    client.send("tools/call", 3, name="big", text="y" * 500_000)
+    client._outgoing.put(b"")  # 寫完就關 stdin,一個字都還沒讀
+    client._writer.join(20)
+    assert not client._writer.is_alive()
+    client.wait_for("exit")
+    client.reading.set()
+    client.thread.join(20)
+    client._out.close()
+    client._reader.join(20)
+
+
+# 刻意丟下還沒結束的後端,Popen 的 ResourceWarning 是預期的
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_backend_that_closes_stdout_but_lingers_does_not_hold_up_shutdown(tmp_path):
+    client = Client(tmp_path, "linger")
+    client.initialize()
+    client.request("tools/call", 1, name="x")
+    started = time.monotonic()
+    client.close()
+    assert time.monotonic() - started < 8
+
+
+def test_host_answers_reach_a_backend_that_asks_during_the_handshake(tmp_path):
+    client = Client(tmp_path, "ask")
+    client.initialize()
+    client.send("tools/call", 1, name="x")
+    assert client.receive()["id"] == "srv1"
+    client._outgoing.put(b'{"jsonrpc":"2.0","id":"srv1","result":{}}\n')
+    assert client.receive()["id"] == 1
+    client.close()
+
+
+def test_catalog_notifications_are_skipped(tmp_path, monkeypatch):
+    note = 'print(\'{"jsonrpc": "2.0", "method": "notifications/message"}\', flush=True);'
+    monkeypatch.setattr(lazy, "_CATALOG", [*lazy._CATALOG[:-1], note + lazy._CATALOG[-1]])
+    client = Client(tmp_path)
+    assert "result" in client.initialize()
+    client.close()
 
 
 def test_facade_does_not_import_the_sdk():

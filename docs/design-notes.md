@@ -15,6 +15,8 @@
   - `lazy.py` — `nblm-mcp` 的 stdio 門面。完整 server 閒置要約 72 MiB,其中約 46 MiB 是 mcp / pydantic / httpx,
     延後載入自己的模組省不到,所以是「另一個 process」而不是 lazy import。握手與 list 由一次性子程序
     (`app.serve_catalog`)即時產生而**不落快取檔**:多花約 0.3 秒,換掉「升級後讀到舊清單」這類失效問題。
+    寫往後端的 pipe 非阻塞(outbox),請求等握手完成才送出,host 離開後繼續讀掉後端輸出直到它清完憑證:三者各對應
+    一個實際重現過的失敗(互等卡死、已送出卻報「沒有送出」、憑證目錄殘留)。
     `--via` 前綴讓 doppler 只活在後端存續期間;憑證重登後下一次啟動後端就會重抓,不必重啟 MCP。
     Python 直譯器本身就要約 9 MiB,所以連門面都閒著 5 秒後會 exec 成系統 perl(約 1.6 MiB)只等 stdin,
     有輸入再 exec 回來(約 0.02 秒,同 PID、同 pipe)。選 perl 是因為 macOS / Ubuntu 內建、不必替每個平台編譯
